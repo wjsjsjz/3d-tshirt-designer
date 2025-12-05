@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>3D T-Shirt Designer</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+body { margin:0; font-family:'Roboto',sans-serif; background:#f9f9f9; }
+#toolbar {
+  position:absolute; left:0; top:0; bottom:0; width:280px;
+  background:#fff; padding:15px; box-shadow:2px 0 8px rgba(0,0,0,0.1);
+  display:flex; flex-direction:column; gap:10px; overflow-y:auto; z-index:10;
+}
+#toolbar h2 { margin:0 0 10px; font-weight:500; color:#333; }
+#toolbar label { font-weight:500; margin-top:10px; display:block; color:#555; }
+#toolbar input, #toolbar button { width:100%; padding:10px; border-radius:6px; border:1px solid #ccc; font-size:14px; }
+#toolbar button { background:#2ecc71; color:white; border:none; cursor:pointer; font-weight:500; }
+#toolbar button:hover { background:#27ae60; }
+#app { position:absolute; left:280px; right:0; top:0; bottom:0; background:#eaeaea; }
+</style>
+</head>
+<body>
+
+<div id="toolbar">
+  <h2>3D T-Shirt Designer</h2>
+
+  <label>Shirt Color</label>
+  <input type="color" id="shirtColor" value="#ffffff" onchange="redrawCanvas()">
+
+  <label>Add Text</label>
+  <input type="text" id="userText" placeholder="Enter text">
+  <input type="number" id="textSize" value="50" placeholder="Font size">
+  <input type="color" id="textColor" value="#000000">
+  <button onclick="addText()">Add Text</button>
+
+  <label>Add Image</label>
+  <input type="file" id="imgPicker" accept="image/*">
+
+  <button onclick="deleteSelected()">Delete Selected</button>
+  <button onclick="downloadImage()">Download Design</button>
+</div>
+
+<div id="app"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.152.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.152.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.152.0/examples/js/loaders/GLTFLoader.js"></script>
+
+<script>
+/* ------------------- Scene Setup ------------------- */
+let scene = new THREE.Scene();
+scene.background = new THREE.Color(0xeaeaea);
+
+let camera = new THREE.PerspectiveCamera(45, (window.innerWidth-280)/window.innerHeight, 0.1, 100);
+camera.position.set(0,1,2);
+
+let renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth-280, window.innerHeight);
+document.getElementById("app").appendChild(renderer.domElement);
+
+let controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+scene.add(new THREE.HemisphereLight(0xffffff,0x444444,1.2));
+
+/* ------------------- Canvas Texture ------------------- */
+let texCanvas = document.createElement("canvas");
+texCanvas.width = 1024; texCanvas.height = 1024;
+let texCtx = texCanvas.getContext("2d");
+texCtx.fillStyle = "#ffffff";
+texCtx.fillRect(0,0,1024,1024);
+let canvasTexture = new THREE.CanvasTexture(texCanvas);
+
+/* ------------------- Load T-Shirt ------------------- */
+let shirtMesh = null;
+const loader = new THREE.GLTFLoader();
+loader.load("shirt.glb", gltf=>{
+  shirtMesh = gltf.scene.children[0];
+  shirtMesh.material = new THREE.MeshStandardMaterial({map: canvasTexture, color: document.getElementById("shirtColor").value});
+  scene.add(shirtMesh);
+});
+
+/* ------------------- Objects ------------------- */
+let objects = [], selected=null;
+
+function addText(){
+  let txt = document.getElementById("userText").value;
+  if(!txt) return;
+  objects.push({type:"text", text:txt, size: parseInt(document.getElementById("textSize").value)||50,
+                color: document.getElementById("textColor").value, x:512, y:512, rotation:0, scale:1});
+  selected = objects.length-1;
+  redrawCanvas();
+}
+
+document.getElementById("imgPicker").addEventListener("change", e=>{
+  let file = e.target.files[0]; if(!file) return;
+  let img = new Image();
+  img.onload = function(){
+    objects.push({type:"image", img: img, x:256, y:256, w:512, h:512, rotation:0, scale:1});
+    selected = objects.length-1; redrawCanvas();
+  }
+  img.src = URL.createObjectURL(file);
+});
+
+function deleteSelected(){ if(selected!==null){ objects.splice(selected,1); selected=null; redrawCanvas(); } }
+
+function redrawCanvas(){
+  texCtx.fillStyle = document.getElementById("shirtColor").value;
+  texCtx.fillRect(0,0,1024,1024);
+  objects.forEach(o=>{
+    texCtx.save();
+    texCtx.translate(o.x,o.y);
+    if(o.rotation) texCtx.rotate(o.rotation*Math.PI/180);
+    if(o.type==="text"){
+      texCtx.font = o.size*o.scale+"px Arial";
+      texCtx.fillStyle = o.color; texCtx.textAlign="center"; texCtx.textBaseline="middle";
+      texCtx.fillText(o.text,0,0);
+    } else if(o.type==="image"){
+      let w = o.w*o.scale;
+      let h = o.h*o.scale;
+      texCtx.drawImage(o.img, -w/2, -h/2, w, h);
+    }
+    texCtx.restore();
+  });
+  canvasTexture.needsUpdate=true;
+}
+
+/* ------------------- Drag, Resize, Rotate ------------------- */
+let dragging=false, startX=0, startY=0;
+
+renderer.domElement.addEventListener("pointerdown", e=>{
+  const rect = renderer.domElement.getBoundingClientRect();
+  const x = ((e.clientX-rect.left)/rect.width)*1024;
+  const y = ((e.clientY-rect.top)/rect.height)*1024;
+  selected = null;
+  for(let i=objects.length-1;i>=0;i--){
+    let o = objects[i];
+    if(o.type==="text" && x>o.x-100 && x<o.x+100 && y>o.y-50 && y<o.y+50){ selected=i; dragging=true; break; }
+    if(o.type==="image" && x>o.x-o.w/2 && x<o.x+o.w/2 && y>o.y-o.h/2 && y<o.y+o.h/2){ selected=i; dragging=true; break; }
+  }
+  startX=x; startY=y;
+});
+
+renderer.domElement.addEventListener("pointermove", e=>{
+  if(selected===null || !dragging) return;
+  const rect = renderer.domElement.getBoundingClientRect();
+  const x = ((e.clientX-rect.left)/rect.width)*1024;
+  const y = ((e.clientY-rect.top)/rect.height)*1024;
+  let obj = objects[selected];
+  obj.x += x-startX; obj.y += y-startY;
+  startX=x; startY=y;
+  redrawCanvas();
+});
+
+renderer.domElement.addEventListener("pointerup", ()=>{ dragging=false; });
+
+/* Keyboard for scale/rotation */
+window.addEventListener("keydown", e=>{
+  if(selected===null) return;
+  let obj=objects[selected];
+  if(e.key==="ArrowUp") obj.scale += 0.05;
+  if(e.key==="ArrowDown") obj.scale -= 0.05;
+  if(e.key==="ArrowLeft") obj.rotation -=5;
+  if(e.key==="ArrowRight") obj.rotation +=5;
+  redrawCanvas();
+});
+
+/* ------------------- Download ------------------- */
+function downloadImage(){
+  renderer.domElement.toBlob(blob=>{
+    const link=document.createElement("a");
+    link.download="tshirt-design.png";
+    link.href=URL.createObjectURL(blob); link.click();
+  });
+}
+
+/* ------------------- Animate ------------------- */
+function animate(){ requestAnimationFrame(animate); controls.update(); renderer.render(scene,camera);}
+animate();
+
+/* ------------------- Window Resize ------------------- */
+window.addEventListener("resize", ()=>{
+  camera.aspect=(window.innerWidth-280)/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth-280,window.innerHeight);
+});
+</script>
